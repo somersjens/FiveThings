@@ -19,7 +19,11 @@ enum DayIdentity {
     }()
 
     static func identifier(for date: Date, calendar sourceCalendar: Calendar = .current) -> String {
-        let components = sourceCalendar.dateComponents([.year, .month, .day], from: date)
+        // Journal keys always use Gregorian civil dates, even when the device
+        // uses a Buddhist, Islamic or Japanese display calendar.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = sourceCalendar.timeZone
+        let components = calendar.dateComponents([.year, .month, .day], from: date)
         return identifier(year: components.year ?? 1, month: components.month ?? 1, day: components.day ?? 1)
     }
 
@@ -47,15 +51,30 @@ enum DayIdentity {
         } ?? Date(timeIntervalSince1970: 0)
     }
 
+    static func localNoon(for identifier: String, timeZone: TimeZone) -> Date? {
+        guard let parts = dateComponents(for: identifier) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.date(from: DateComponents(year: parts.year, month: parts.month, day: parts.day, hour: 12))
+    }
+
     static func addingDays(_ days: Int, to identifier: String) -> String? {
+        guard dateComponents(for: identifier) != nil else { return nil }
         let date = canonicalDate(for: identifier)
         return utcCalendar.date(byAdding: .day, value: days, to: date).map { identifierFormatter.string(from: $0) }
     }
 
     static func dateComponents(for identifier: String) -> (year: Int, month: Int, day: Int)? {
-        let parts = identifier.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3 else { return nil }
-        return (parts[0], parts[1], parts[2])
+        let parts = identifier.split(separator: "-", omittingEmptySubsequences: false)
+        guard identifier.utf8.count == 10, parts.map(\.count) == [4, 2, 2],
+              identifier.utf8.allSatisfy({ (48...57).contains($0) || $0 == 45 }),
+              let year = Int(parts[0]), (1...9999).contains(year),
+              let month = Int(parts[1]), (1...12).contains(month),
+              let day = Int(parts[2]), (1...31).contains(day),
+              let date = utcCalendar.date(from: DateComponents(year: year, month: month, day: day)) else { return nil }
+        let checked = utcCalendar.dateComponents([.year, .month, .day], from: date)
+        guard checked.year == year, checked.month == month, checked.day == day else { return nil }
+        return (year, month, day)
     }
 }
 
@@ -75,13 +94,15 @@ final class DayEntry {
     var score: Int?
     var createdAt: Date
     var updatedAt: Date
+    var acknowledgedDayDeletion: UUID? = nil
+    var acknowledgedErasure: UUID? = nil
 
     init(day: Date, itemCount: Int) {
         let identifier = DayIdentity.identifier(for: day)
         self.id = UUID()
         self.dayIdentifier = identifier
         self.day = DayIdentity.canonicalDate(for: identifier)
-        self.itemCount = itemCount
+        self.itemCount = max(1, min(10, itemCount))
         self.items = Array(repeating: "", count: max(1, min(10, itemCount)))
         self.isLocked = false
         self.wasCompleted = false
@@ -94,6 +115,13 @@ final class DayEntry {
         self.init(day: DayIdentity.canonicalDate(for: dayIdentifier), itemCount: itemCount)
         self.dayIdentifier = dayIdentifier
         self.day = DayIdentity.canonicalDate(for: dayIdentifier)
+    }
+
+    @MainActor
+    func acknowledgeKnownDeletions(settings: SettingsStore) {
+        let ledger = settings.deletionLedger
+        acknowledgedDayDeletion = ledger.dayTokens?[normalizedDayIdentifier]
+        acknowledgedErasure = ledger.eraseToken
     }
 
     var isComplete: Bool {
@@ -114,7 +142,7 @@ final class DayEntry {
     }
 
     var normalizedDayIdentifier: String {
-        if dayIdentifier.isEmpty {
+        if DayIdentity.dateComponents(for: dayIdentifier) == nil {
             return DayIdentity.identifier(for: day)
         }
         return dayIdentifier

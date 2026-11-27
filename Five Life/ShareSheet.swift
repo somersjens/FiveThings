@@ -16,14 +16,24 @@ struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
     let cleanupURLs: [URL]
 
+    final class Coordinator {
+        let urls: [URL]
+        init(urls: [URL]) { self.urls = urls }
+        func cleanup() { urls.forEach { ExportService.removeExport(at: $0) } }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(urls: cleanupURLs) }
+
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        controller.completionWithItemsHandler = { _, _, _, _ in
-            cleanupURLs.forEach { url in
-                try? FileManager.default.removeItem(at: url)
-            }
+        controller.completionWithItemsHandler = { [coordinator = context.coordinator] _, _, _, _ in
+            coordinator.cleanup()
         }
         return controller
+    }
+
+    static func dismantleUIViewController(_ uiViewController: UIActivityViewController, coordinator: Coordinator) {
+        coordinator.cleanup()
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}

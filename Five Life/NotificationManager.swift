@@ -14,6 +14,32 @@ private enum NotificationVariant: String {
 }
 
 @MainActor
+protocol ReminderNotificationClient {
+    func authorizationStatus() async -> UNAuthorizationStatus
+    func requestAuthorization() async throws -> Bool
+    func clear(identifier: String)
+    func add(_ request: UNNotificationRequest) async throws
+}
+
+@MainActor
+private struct SystemReminderNotifications: ReminderNotificationClient {
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+    func requestAuthorization() async throws -> Bool {
+        try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+    }
+    func clear(identifier: String) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+    }
+    func add(_ request: UNNotificationRequest) async throws {
+        try await UNUserNotificationCenter.current().add(request)
+    }
+}
+
+@MainActor
 final class NotificationManager: ObservableObject {
     static let shared = NotificationManager()
 
@@ -21,12 +47,12 @@ final class NotificationManager: ObservableObject {
     private let notificationSound = UNNotificationSound(named: UNNotificationSoundName("Pling.wav"))
     private let notificationVariantCount = 10
 
-    private init() { }
+    private let client: any ReminderNotificationClient
+    private var authorizationTask: Task<Bool, Never>?
+    init(client: (any ReminderNotificationClient)? = nil) { self.client = client ?? SystemReminderNotifications() }
 
     func refreshAuthorizationStatus() async {
-        let center = UNUserNotificationCenter.current()
-        let settings = await center.notificationSettings()
-        authorizationStatus = settings.authorizationStatus
+        authorizationStatus = await client.authorizationStatus()
     }
 
     func requestAuthorizationIfNeeded() async -> Bool {
@@ -37,75 +63,72 @@ final class NotificationManager: ObservableObject {
         case .denied:
             return false
         case .notDetermined:
-            do {
-                let ok = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-                await refreshAuthorizationStatus()
-                return ok
-            } catch {
-                await refreshAuthorizationStatus()
-                return false
+            if let authorizationTask { return await authorizationTask.value }
+            let task = Task { @MainActor in
+                do {
+                    let allowed = try await client.requestAuthorization()
+                    await refreshAuthorizationStatus()
+                    return allowed
+                } catch {
+                    await refreshAuthorizationStatus()
+                    return false
+                }
             }
+            authorizationTask = task
+            let allowed = await task.value
+            authorizationTask = nil
+            return allowed
         @unknown default:
             return false
         }
     }
 
-    func scheduleDailyReminder(time: ReminderTime?,
-                               reminderDate: Date?,
-                               language: AppLanguage,
-                               dailyCount: Int) async {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [NotificationIDs.daily])
+    private var scheduleTasks: [String: Task<Void, Never>] = [:]
+    private var revisions: [String: UUID] = [:]
 
-        guard let time, let reminderDate else { return }
-        let allowed = await requestAuthorizationIfNeeded()
-        guard allowed else { return }
-
-        let variantIndex = nextVariantIndex(for: .daily, language: language)
-        let content = UNMutableNotificationContent()
-        content.title = L10n.string("notifications.daily.\(variantIndex).title", language: language)
-        let timeString = reminderTimeString(for: time)
-        let clampedCount = max(1, dailyCount)
-        content.body = L10n.string("notifications.daily.\(variantIndex).body",
-                                   language: language,
-                                   timeString,
-                                   clampedCount)
-        content.sound = notificationSound
-
-        var triggerComps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: reminderDate)
-        triggerComps.calendar = .current
-        let trigger = UNCalendarNotificationTrigger(dateMatching: triggerComps, repeats: false)
-
-        let req = UNNotificationRequest(identifier: NotificationIDs.daily, content: content, trigger: trigger)
-        try? await center.add(req)
+    func scheduleDailyReminder(time: ReminderTime?, reminderDate: Date?,
+                               language: AppLanguage, dailyCount: Int) async {
+        await schedule(id: NotificationIDs.daily, variant: .daily, time: time,
+                       date: reminderDate, language: language, dailyCount: dailyCount)
     }
 
-    /// Schedules a reminder for “next day if needed” (we refresh this from the app when state changes).
-    func scheduleNextDayIfNeeded(time: ReminderTime?, reminderDate: Date?, language: AppLanguage, dailyCount: Int) async {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [NotificationIDs.nextDay])
+    func scheduleNextDayIfNeeded(time: ReminderTime?, reminderDate: Date?,
+                                 language: AppLanguage, dailyCount: Int) async {
+        await schedule(id: NotificationIDs.nextDay, variant: .nextDay, time: time,
+                       date: reminderDate, language: language, dailyCount: dailyCount)
+    }
 
-        guard let time, let reminderDate else { return }
-        let allowed = await requestAuthorizationIfNeeded()
-        guard allowed else { return }
-
-        let variantIndex = nextVariantIndex(for: .nextDay, language: language)
-        let content = UNMutableNotificationContent()
-        content.title = L10n.string("notifications.next.\(variantIndex).title", language: language)
-        let timeString = reminderTimeString(for: time)
-        let clampedCount = max(1, dailyCount)
-        content.body = L10n.string("notifications.next.\(variantIndex).body",
-                                   language: language,
-                                   timeString,
-                                   clampedCount)
-        content.sound = notificationSound
-
-        var triggerComps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: reminderDate)
-        triggerComps.calendar = .current
-        let trigger = UNCalendarNotificationTrigger(dateMatching: triggerComps, repeats: false)
-
-        let req = UNNotificationRequest(identifier: NotificationIDs.nextDay, content: content, trigger: trigger)
-        try? await center.add(req)
+    private func schedule(id: String, variant: NotificationVariant, time: ReminderTime?,
+                          date: Date?, language: AppLanguage, dailyCount: Int) async {
+        let revision = UUID()
+        revisions[id] = revision
+        let previous = scheduleTasks[id]
+        // Serialize remove/add as one operation. A suspended older authorization or
+        // add request must never recreate a reminder after the person turns it off.
+        let task = Task { @MainActor in
+            await previous?.value
+            guard revisions[id] == revision else { return }
+            client.clear(identifier: id)
+            guard let time, time.isValid, let date, date > Date() else { return }
+            await refreshAuthorizationStatus()
+            guard revisions[id] == revision,
+                  [.authorized, .provisional, .ephemeral].contains(authorizationStatus) else { return }
+            let index = nextVariantIndex(for: variant, language: language)
+            let content = UNMutableNotificationContent()
+            let prefix = variant == .daily ? "notifications.daily" : "notifications.next"
+            content.title = L10n.string("\(prefix).\(index).title", language: language)
+            content.body = L10n.string("\(prefix).\(index).body", language: language,
+                                       reminderTimeString(for: time), max(1, min(10, dailyCount)))
+            content.sound = notificationSound
+            var components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+            components.calendar = .current
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            do { try await client.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) }
+            catch { AppIssueCenter.shared.report("error.notifications") }
+        }
+        scheduleTasks[id] = task
+        await task.value
+        if revisions[id] == revision { scheduleTasks[id] = nil }
     }
 
     private func reminderTimeString(for time: ReminderTime) -> String {
@@ -123,7 +146,7 @@ final class NotificationManager: ObservableObject {
     private func nextVariantIndex(for variant: NotificationVariant, language: AppLanguage) -> Int {
         let defaults = UserDefaults.standard
         let key = "notificationVariants.\(variant.rawValue).\(language.rawValue)"
-        var remaining = defaults.array(forKey: key) as? [Int] ?? []
+        var remaining = (defaults.array(forKey: key) as? [Int] ?? []).filter { (1...notificationVariantCount).contains($0) }
         if remaining.isEmpty {
             remaining = Array(1...notificationVariantCount).shuffled()
         }

@@ -4,7 +4,9 @@ import Foundation
 enum L10n {
     static func string(_ key: String, language: AppLanguage, _ args: CVarArg...) -> String {
         let bundle = bundle(for: language)
-        let format = NSLocalizedString(key, bundle: bundle, comment: "")
+        let translated = NSLocalizedString(key, bundle: bundle, comment: "")
+        let english = Bundle.main.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:))
+        let format = translated == key ? (english?.localizedString(forKey: key, value: nil, table: nil) ?? key) : translated
         if args.isEmpty {
             return format
         }

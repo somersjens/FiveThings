@@ -53,7 +53,11 @@ final class ContentViewModel: ObservableObject {
         let todayIdentifier = DayIdentity.todayIdentifier()
 
         let allEntriesDescriptor = FetchDescriptor<DayEntry>()
-        let allEntries = (try? modelContext.fetch(allEntriesDescriptor)) ?? []
+        let allEntries: [DayEntry]
+        do { allEntries = try modelContext.fetch(allEntriesDescriptor) }
+        catch { AppIssueCenter.shared.report("error.storage"); return false }
+        let currentIDs = Set(allEntries.map(\.id))
+        searchSnapshots = searchSnapshots.filter { currentIDs.contains($0.key) }
         let didNormalizeEntries = normalizeAndMergeDuplicateEntries(allEntries, modelContext: modelContext)
         let activeEntries = (try? modelContext.fetch(allEntriesDescriptor)) ?? allEntries
         let existingDayIdentifiers = Set(activeEntries.map(\.normalizedDayIdentifier))
@@ -82,24 +86,28 @@ final class ContentViewModel: ObservableObject {
             }
 
             let entry = DayEntry(dayIdentifier: dayIdentifier, itemCount: settings.dailyItemCount)
+            entry.acknowledgeKnownDeletions(settings: settings)
             modelContext.insert(entry)
             didCreateEntry = true
         }
 
         if didCreateEntry || didResizeToday || didNormalizeEntries {
-            try? modelContext.save()
+            AppIssueCenter.shared.save(modelContext)
         }
 
         return didCreateEntry
     }
 
-    func lock(_ entry: DayEntry, requiredCount: Int, settings: SettingsStore, modelContext: ModelContext) {
+    @discardableResult
+    func lock(_ entry: DayEntry, requiredCount: Int, settings: SettingsStore, modelContext: ModelContext) -> Bool {
+        guard !entry.isDeleted, !entry.isLocked, entry.isComplete(requiredCount: requiredCount) else { return false }
         entry.pruneEmptyOptionalItems(keepingAtLeast: requiredCount)
         entry.updateItemCountPreservingItems(to: requiredCount)
         entry.isLocked = true
         entry.wasCompleted = true
+        entry.acknowledgeKnownDeletions(settings: settings)
         entry.updatedAt = Date()
-        try? modelContext.save()
+        guard AppIssueCenter.shared.save(modelContext) else { return false }
         searchSnapshots[entry.id] = nil
         AppleSyncManager.shared.captureSnapshotOnLockIfNeeded(
             entry: entry,
@@ -107,9 +115,11 @@ final class ContentViewModel: ObservableObject {
             settings: settings,
             isConnected: settings.appleIdConnected
         )
+        return true
     }
 
     func unlock(_ entry: DayEntry, settings: SettingsStore, modelContext: ModelContext) {
+        guard !entry.isDeleted else { return }
         if entry.isLocked {
             searchSnapshots[entry.id] = DayEntrySnapshot(from: entry)
             entry.wasCompleted = true
@@ -121,7 +131,12 @@ final class ContentViewModel: ObservableObject {
             entry.ensureItemsCount(atLeast: entry.itemCount)
         }
         entry.updatedAt = Date()
-        try? modelContext.save()
+        AppIssueCenter.shared.save(modelContext)
+    }
+
+    func retainSearchSnapshots(for entries: [DayEntry]) {
+        let ids = Set(entries.map(\.id))
+        searchSnapshots = searchSnapshots.filter { ids.contains($0.key) }
     }
 
     func searchSnapshot(for entry: DayEntry) -> DayEntrySnapshot? {
@@ -129,22 +144,23 @@ final class ContentViewModel: ObservableObject {
         return searchSnapshots[entry.id]
     }
 
-    func updateItem(_ entry: DayEntry, index: Int, text: String, modelContext: ModelContext) {
-        guard index >= 0, index < entry.items.count else { return }
+    func updateItem(_ entry: DayEntry, index: Int, text: String, modelContext: ModelContext, settings: SettingsStore? = nil) {
+        guard !entry.isLocked, !entry.isDeleted, index >= 0, index < entry.items.count else { return }
         guard entry.items[index] != text else { return }
         entry.items[index] = text
+        entry.acknowledgeKnownDeletions(settings: settings ?? SettingsStore())
         entry.updatedAt = Date()
         scheduleSave(for: entry, modelContext: modelContext)
     }
 
     func removeItem(_ entry: DayEntry, index: Int, modelContext: ModelContext) {
-        guard index >= 0, index < entry.items.count else { return }
+        guard !entry.isLocked, !entry.isDeleted, index >= 0, index < entry.items.count else { return }
         entry.removeItem(at: index)
-        try? modelContext.save()
+        AppIssueCenter.shared.save(modelContext)
     }
 
     func moveItem(_ entry: DayEntry, from source: Int, to destination: Int, modelContext: ModelContext) {
-        guard source != destination,
+        guard !entry.isLocked, !entry.isDeleted, source != destination,
               source >= 0,
               destination >= 0,
               source < entry.items.count,
@@ -152,18 +168,17 @@ final class ContentViewModel: ObservableObject {
         let item = entry.items.remove(at: source)
         entry.items.insert(item, at: destination)
         entry.updatedAt = Date()
-        try? modelContext.save()
+        AppIssueCenter.shared.save(modelContext)
     }
 
     func flushPendingSaves(modelContext: ModelContext) {
         pendingSaveTasks.values.forEach { $0.cancel() }
         pendingSaveTasks.removeAll()
-        try? modelContext.save()
+        AppIssueCenter.shared.save(modelContext)
     }
 
-    func nextDayReminderDate(allEntries: [DayEntry], reminderTime: ReminderTime?, now: Date = Date()) -> Date? {
-        guard let reminderTime else { return nil }
-        let calendar = Calendar.current
+    func nextDayReminderDate(allEntries: [DayEntry], reminderTime: ReminderTime?, now: Date = Date(), calendar: Calendar = .current) -> Date? {
+        guard let reminderTime, reminderTime.isValid else { return nil }
         guard let nextReminder = calendar.nextDate(after: now,
                                                    matching: reminderTime.asDateComponents(),
                                                    matchingPolicy: .nextTimePreservingSmallerComponents) else {
@@ -182,9 +197,8 @@ final class ContentViewModel: ObservableObject {
         return nextReminder
     }
 
-    func dailyReminderDate(allEntries: [DayEntry], reminderTime: ReminderTime?, now: Date = Date()) -> Date? {
-        guard let reminderTime else { return nil }
-        let calendar = Calendar.current
+    func dailyReminderDate(allEntries: [DayEntry], reminderTime: ReminderTime?, now: Date = Date(), calendar: Calendar = .current) -> Date? {
+        guard let reminderTime, reminderTime.isValid else { return nil }
         guard var nextReminder = calendar.nextDate(after: now,
                                                    matching: reminderTime.asDateComponents(),
                                                    matchingPolicy: .nextTimePreservingSmallerComponents) else {
@@ -194,7 +208,9 @@ final class ContentViewModel: ObservableObject {
         for _ in 0..<370 {
             let reminderDayIdentifier = DayIdentity.identifier(for: nextReminder, calendar: calendar)
             if let entry = allEntries.first(where: { $0.normalizedDayIdentifier == reminderDayIdentifier }), entry.isLocked {
-                guard let shifted = calendar.date(byAdding: .day, value: 1, to: nextReminder) else {
+                guard let nextDayStart = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: nextReminder)),
+                      let shifted = calendar.nextDate(after: nextDayStart.addingTimeInterval(-1),
+                          matching: reminderTime.asDateComponents(), matchingPolicy: .nextTimePreservingSmallerComponents) else {
                     return nil
                 }
                 nextReminder = shifted
@@ -230,7 +246,7 @@ final class ContentViewModel: ObservableObject {
 
             let keeper = preferredEntry(existing, entry)
             let duplicate = keeper === existing ? entry : existing
-            merge(duplicate, into: keeper)
+            guard merge(duplicate, into: keeper) else { continue }
             modelContext.delete(duplicate)
             entriesByIdentifier[identifier] = keeper
             didChange = true
@@ -253,41 +269,36 @@ final class ContentViewModel: ObservableObject {
         return entry.items.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
-    private func merge(_ duplicate: DayEntry, into keeper: DayEntry) {
-        guard duplicate !== keeper else { return }
-        if !isMeaningful(keeper), isMeaningful(duplicate) {
-            keeper.itemCount = duplicate.itemCount
-            keeper.items = duplicate.items
-            keeper.isLocked = duplicate.isLocked
-            keeper.wasCompleted = duplicate.wasCompleted
-            keeper.score = duplicate.score
-        } else {
-            keeper.itemCount = max(keeper.itemCount, duplicate.itemCount)
-            keeper.ensureItemsCount(atLeast: keeper.itemCount)
-            for (index, item) in duplicate.items.enumerated() where index < keeper.items.count {
-                if keeper.items[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   !item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    keeper.items[index] = item
-                }
-            }
-            keeper.isLocked = keeper.isLocked || duplicate.isLocked
-            keeper.wasCompleted = keeper.wasCompleted || duplicate.wasCompleted
-            keeper.score = keeper.score ?? duplicate.score
+    @discardableResult
+    private func merge(_ duplicate: DayEntry, into keeper: DayEntry) -> Bool {
+        guard duplicate !== keeper else { return false }
+        do {
+            let value = try SnapshotPolicy.merge(DayEntrySnapshot(from: keeper), DayEntrySnapshot(from: duplicate))
+            keeper.itemCount = value.itemCount
+            keeper.items = value.items
+            keeper.isLocked = value.isLocked
+            keeper.wasCompleted = value.wasCompleted
+            keeper.score = value.score
+            keeper.acknowledgedDayDeletion = value.acknowledgedDayDeletion
+            keeper.acknowledgedErasure = value.acknowledgedErasure
+            keeper.createdAt = value.createdAt
+            keeper.updatedAt = value.updatedAt
+            return true
+        } catch {
+            AppIssueCenter.shared.report("error.cloud.conflict")
+            return false
         }
-        keeper.createdAt = min(keeper.createdAt, duplicate.createdAt)
-        keeper.updatedAt = max(keeper.updatedAt, duplicate.updatedAt)
-        _ = duplicate.items.count
     }
 
     private func scheduleSave(for entry: DayEntry, modelContext: ModelContext) {
         let entryID = entry.id
         pendingSaveTasks[entryID]?.cancel()
         pendingSaveTasks[entryID] = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: SaveConstants.debounceNanoseconds)
-            await MainActor.run {
-                try? modelContext.save()
-                self?.pendingSaveTasks[entryID] = nil
-            }
+            do { try await Task.sleep(nanoseconds: SaveConstants.debounceNanoseconds) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            AppIssueCenter.shared.save(modelContext)
+            self?.pendingSaveTasks[entryID] = nil
         }
     }
 }

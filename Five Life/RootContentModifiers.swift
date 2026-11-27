@@ -36,10 +36,9 @@ struct RootContentTaskModifier: ViewModifier {
         content.task {
             // ContentView animates the resulting list update after its width
             // is resolved; the initial navigation layout must not animate.
-            let didCreateTodayEntry = vm.ensureTodayEntry(modelContext: modelContext, settings: settings)
-            if didCreateTodayEntry {
-                refreshEntryLists()
-            }
+            vm.ensureTodayEntry(modelContext: modelContext, settings: settings)
+            refreshEntryLists()
+            await AppleSyncManager.shared.validateConnection(modelContext: modelContext, settings: settings)
             await notifier.refreshAuthorizationStatus()
             let dailyReminderDate = vm.dailyReminderDate(allEntries: entries,
                                                          reminderTime: settings.dailyReminderTime)
@@ -69,7 +68,8 @@ struct RootContentEntriesChangeModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: entries.count) { _, _ in
+            .onChange(of: entries.map(\.id)) { _, _ in
+                vm.retainSearchSnapshots(for: entries)
                 // Keep “next day if needed” in sync when entries are created or removed.
                 Task {
                     let dailyReminderDate = vm.dailyReminderDate(allEntries: entries,
@@ -107,7 +107,15 @@ struct RootContentEntriesChangeModifier: ViewModifier {
             .onChange(of: entries.map(\.day)) { _, _ in
                 refreshEntryLists()
             }
-            .onChange(of: entries.map(\.updatedAt)) { _, _ in
+            .onChange(of: entries.map(\.createdAt)) { _, _ in
+                refreshEntryLists()
+            }
+            // Text edits only affect the empty-card notice. Observing updatedAt
+            // here made every keystroke refresh the entire journal.
+            .onChange(of: entries.filter {
+                !$0.isLocked && !$0.wasCompleted && $0.score == nil
+                    && $0.items.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }.map(\.id)) { _, _ in
                 refreshEntryLists()
             }
             .onChange(of: entries.map(\.wasCompleted)) { _, _ in
@@ -233,11 +241,9 @@ struct RootContentScenePhaseModifier: ViewModifier {
         content.onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 vm.ensureTodayEntry(modelContext: modelContext, settings: settings)
-                AppleSyncManager.shared.catchUpSnapshotIfNeeded(
-                    modelContext: modelContext,
-                    settings: settings,
-                    isConnected: settings.appleIdConnected
-                )
+                Task {
+                    await AppleSyncManager.shared.validateConnection(modelContext: modelContext, settings: settings)
+                }
                 scheduleMidnightRefresh()
                 refreshEntryLists()
             } else {

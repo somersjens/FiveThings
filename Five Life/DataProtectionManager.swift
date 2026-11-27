@@ -9,14 +9,28 @@ enum DataProtectionManager {
             do {
                 try fileManager.createDirectory(at: directory,
                                                 withIntermediateDirectories: true)
-                try fileManager.setAttributes([.protectionKey: FileProtectionType.complete],
-                                              ofItemAtPath: directory.path)
+                try protect(directory, fileManager: fileManager)
+                if let enumerator = fileManager.enumerator(at: directory,
+                    includingPropertiesForKeys: [.isSymbolicLinkKey], options: [.skipsPackageDescendants]) {
+                    for case let url as URL in enumerator {
+                        // Never follow links outside the app's storage directories.
+                        if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                            enumerator.skipDescendants()
+                            continue
+                        }
+                        try? protect(url, fileManager: fileManager)
+                    }
+                }
             } catch {
                 // Do not block app startup if iOS refuses to change protection on a
                 // system-managed directory. Individual sensitive writes still request
                 // complete file protection where possible.
             }
         }
+    }
+
+    private static func protect(_ url: URL, fileManager: FileManager) throws {
+        try fileManager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
     }
 
     private static func protectedDirectories(fileManager: FileManager) -> [URL] {

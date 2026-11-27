@@ -19,16 +19,22 @@ struct ContentView: View {
         }
     }
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var completionPhases: [DayEntry.ID: DayCardCompletionPhase] = [:]
     @State private var pendingCompletionMoves: Set<DayEntry.ID> = []
     @State private var completionTasks: [DayEntry.ID: Task<Void, Never>] = [:]
-    @State private var completionStatistics: StatisticsSnapshot?
+    @State private var completionStatistics: JournalStatistics.Snapshot?
+    @State private var firstCreatedEntryID: DayEntry.ID?
+    @State private var emptyUnfinishedEntryIDs: Set<DayEntry.ID> = []
 
     @StateObject private var settings = SettingsStore()
     @StateObject private var vm = ContentViewModel()
+    @StateObject private var issues = AppIssueCenter.shared
+    @State private var isExporting = false
     @StateObject private var notifier = NotificationManager.shared
 
     @Query(sort: \DayEntry.day, order: .reverse) private var entries: [DayEntry]
@@ -69,11 +75,9 @@ struct ContentView: View {
 
     @Environment(\.scenePhase) private var scenePhase
 
-    @ScaledMetric(relativeTo: .headline) private var statsValueFontSize: CGFloat = 18
     @ScaledMetric(relativeTo: .headline) private var settingsGearSize: CGFloat = 18
     @ScaledMetric(relativeTo: .headline) private var headlineFontSize: CGFloat = 17
     @ScaledMetric(relativeTo: .footnote) private var footnoteFontSize: CGFloat = 13
-    @ScaledMetric(relativeTo: .caption) private var captionFontSize: CGFloat = 12
     @ScaledMetric(relativeTo: .title3) private var title3FontSize: CGFloat = 20
 
     private static let numericDateFormatter: DateFormatter = {
@@ -129,24 +133,15 @@ struct ContentView: View {
     }
 
     private var unfinished: [DayEntry] {
-        entries
-            .filter { !isFinishedEntry($0) }
-            .sorted { $0.day > $1.day }
-    }
-
-    private var firstCreatedEntryID: DayEntry.ID? {
-        entries.min { lhs, rhs in
-            if lhs.createdAt == rhs.createdAt {
-                return lhs.day < rhs.day
-            }
-            return lhs.createdAt < rhs.createdAt
-        }?.id
+        entries.filter { !isFinishedEntry($0) }
     }
 
     private var finished: [DayEntry] {
         let base = entries.filter { isFinishedEntry($0) }
-        let limited = vm.limitedFinishedEntries(from: base)
-        let sorted = limited.sorted { vm.newestFirst ? ($0.day > $1.day) : ($0.day < $1.day) }
+        // @Query already returns newest first. Re-sorting the whole history
+        // here added thousands of model-property reads during view updates.
+        let limited = vm.finishedLimit == .all ? base : Array(base.prefix(vm.finishedLimit.rawValue))
+        let sorted = vm.newestFirst ? limited : Array(limited.reversed())
         let normalizedQuery = vm.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedQuery.isEmpty else { return sorted }
         return sorted.filter { entry in
@@ -281,24 +276,6 @@ struct ContentView: View {
     private let highlightPulseDuration: Double = 0.5
     private let seeYouTomorrowMessageCount = 20
 
-    private struct StatisticsSnapshot {
-        let streak: Int
-        let days: Int
-        let entries: Int
-    }
-
-    private var completedEntries: [DayEntry] {
-        entries.filter { $0.isLocked || $0.wasCompleted }
-    }
-
-    private var statisticsSnapshot: StatisticsSnapshot {
-        let completed = completedEntries
-        let totalDays = completed.count
-        let totalEntries = completed.reduce(0) { $0 + $1.filledItemCount }
-        let streak = calculateStreak(from: completed)
-        return StatisticsSnapshot(streak: streak, days: totalDays, entries: totalEntries)
-    }
-
     private var reviewURL: URL {
         URL(string: "https://apps.apple.com/app/id6757990326?action=write-review")!
     }
@@ -308,7 +285,7 @@ struct ContentView: View {
     }
 
     private var feedbackURL: URL {
-        URL(string: "mailto:jens@hakketjak.nl")!
+        URL(string: "mailto:info@hakketjak.com")!
     }
 
     private func seeYouTomorrowIndex(for language: AppLanguage) -> Int {
@@ -453,25 +430,6 @@ struct ContentView: View {
         }
     }
 
-    private func calculateStreak(from entries: [DayEntry]) -> Int {
-        let uniqueDays = Array(Set(entries.map(\.normalizedDayIdentifier))).sorted(by: >)
-        guard let mostRecent = uniqueDays.first else { return 0 }
-        var streak = 1
-        var currentDay = mostRecent
-        for day in uniqueDays.dropFirst() {
-            guard let expected = DayIdentity.addingDays(-1, to: currentDay) else {
-                break
-            }
-            if day == expected {
-                streak += 1
-                currentDay = day
-            } else {
-                break
-            }
-        }
-        return streak
-    }
-
     private func numberWord(for count: Int) -> String {
         switch count {
         case 1: return L10n.string("number.one", language: settings.language)
@@ -530,6 +488,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L10n.string("settings.show", language: settings.language))
+                .accessibilityIdentifier("showSettings")
                 .padding(.leading, leadingActionPadding)
 
                 Spacer()
@@ -587,55 +546,18 @@ struct ContentView: View {
         .background(mainBackground)
     }
 
-    private func statisticsRow(scale: CGFloat) -> some View {
-        let stats = completionStatistics ?? statisticsSnapshot
-        let streakLabel = L10n.string("stats.streak", language: settings.language)
-        let daysLabel = L10n.string("stats.days", language: settings.language)
-        let entriesLabel = L10n.string("stats.entries", language: settings.language)
-        return HStack(spacing: 10) {
-            statisticsBox(title: streakLabel, value: stats.streak, scale: scale)
-            statisticsBox(title: daysLabel, value: stats.days, scale: scale)
-            statisticsBox(title: entriesLabel, value: stats.entries, scale: scale)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 4)
-    }
-
-    private func statisticsBox(title: String, value: Int, scale: CGFloat) -> some View {
-        VStack(spacing: 4) {
-            Text(localizedCountText(value))
-                .font(.system(size: statsValueFontSize * scale,
-                              weight: .bold,
-                              design: .rounded))
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .monospacedDigit()
-            Text(title)
-                .font(.system(size: captionFontSize * scale, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .foregroundStyle(Color.brandAccent)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.secondary.opacity(0.10))
-        )
-        // Move the number, label and tile in one coordinate space.
-        .compositingGroup()
-        .geometryGroup()
-    }
-
     var body: some View {
         GeometryReader { proxy in
-            let scale = ResponsiveTypeScale.scale(for: proxy.size.width)
-            let isTabletLayout = ResponsiveTypeScale.isTabletLayout(width: proxy.size.width)
-            let horizontalContentPadding = ResponsiveTypeScale.horizontalContentPadding(for: proxy.size.width)
+            let scale = ResponsiveTypeScale.scale(for: proxy.size.width,
+                horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass)
+            let isTabletLayout = ResponsiveTypeScale.isTabletLayout(width: proxy.size.width,
+                horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass)
+            let horizontalContentPadding = ResponsiveTypeScale.horizontalContentPadding(for: proxy.size.width,
+                horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass)
             let contentWidth = max(0, proxy.size.width - 2 * horizontalContentPadding)
             let unfinishedEntries = unfinished
             let finishedEntries = finished
-            let emptyUnfinishedEntries = unfinishedEntries.filter { isEntryEmptyForLimit($0) }
+            let emptyUnfinishedEntries = unfinishedEntries.filter { emptyUnfinishedEntryIDs.contains($0.id) }
             let thirdEmptyEntryID = emptyUnfinishedEntries.count >= 3 ? emptyUnfinishedEntries[2].id : nil
             let pinnedCardCount = 3
             let pinnedUnfinishedEntries = Array(unfinishedEntries.prefix(pinnedCardCount))
@@ -658,9 +580,9 @@ struct ContentView: View {
                     remainingFinishedEntries: remainingFinishedEntries
                 )
             }
-            .environment(\.layoutDirection, settings.language.isRightToLeft ? .rightToLeft : .leftToRight)
             .environment(\.responsiveTypeScale, scale)
         }
+        .environment(\.layoutDirection, settings.language.isRightToLeft ? .rightToLeft : .leftToRight)
     }
 
     private func rootContent(
@@ -756,9 +678,26 @@ struct ContentView: View {
             refreshEntryLists: refreshEntryLists,
             scheduleMidnightRefresh: scheduleMidnightRefresh
         ))
+        .alert(L10n.string("error.title", language: settings.language), isPresented: Binding(
+            get: { issues.messageKey != nil }, set: { if !$0 { issues.messageKey = nil } }
+        )) {
+            Button(L10n.string("common.ok", language: settings.language), role: .cancel) { issues.messageKey = nil }
+        } message: {
+            Text(L10n.string(issues.messageKey ?? "error.storage", language: settings.language))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            vm.ensureTodayEntry(modelContext: modelContext, settings: settings)
+            scheduleMidnightRefresh()
+            Task {
+                await AppleSyncManager.shared.validateConnection(modelContext: modelContext, settings: settings)
+                await rescheduleReminders()
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 cancelTransientTasks()
+            } else {
+                Task { await rescheduleReminders() }
             }
         }
         .onDisappear {
@@ -912,6 +851,7 @@ struct ContentView: View {
             HStack {
                 Text(L10n.string("settings.title", language: settings.language))
                     .font(.system(size: title3FontSize * scale, weight: .semibold))
+                    .accessibilityIdentifier("settingsTitle")
                     .onTapGesture(count: 5) {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             showSecretMenu = true
@@ -1116,7 +1056,11 @@ struct ContentView: View {
                 .padding(.top, 8)
 
             if settings.statisticsEnabled {
-                statisticsRow(scale: scale)
+                JournalStatisticsRow(entries: entries.filter { $0.isLocked || $0.wasCompleted },
+                                     language: settings.language, scale: scale,
+                                     frozenSnapshot: completionStatistics,
+                                     todayIdentifier: DayIdentity.todayIdentifier())
+                    .equatable()
             }
 
             SearchAndSortBar(settings: settings,
@@ -1297,14 +1241,17 @@ struct ContentView: View {
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             if completionStatistics == nil {
-                completionStatistics = statisticsSnapshot
+                completionStatistics = JournalStatistics.snapshot(from: entries)
             }
             if !isFinishedEntry(entry), !reduceMotion {
                 pendingCompletionMoves.insert(entry.id)
             }
             completionPhases[entry.id] = .confirming
-            vm.lock(entry, requiredCount: requiredCount, settings: settings, modelContext: modelContext)
+            if !vm.lock(entry, requiredCount: requiredCount, settings: settings, modelContext: modelContext) {
+                cancelTransientTasks()
+            }
         }
+        guard completionPhases[entry.id] != nil else { return }
         completionTasks[entry.id] = Task { @MainActor in
             do {
                 if !reduceMotion {
@@ -1373,6 +1320,7 @@ struct ContentView: View {
                         isConnected: settings.appleIdConnected
                     )
                 }
+                await rescheduleReminders()
                 let nextReminderDate = await MainActor.run {
                     vm.nextDayReminderDate(allEntries: entries, reminderTime: settings.nextDayReminderTime)
                 }
@@ -1395,19 +1343,23 @@ struct ContentView: View {
 
     @MainActor
     private func handleExport(format: ExportFormat) async {
-        guard exportingFormat == nil || exportingFormat == format else { return }
+        guard !isExporting else { return }
+        isExporting = true
+        defer { isExporting = false; exportingFormat = nil }
 
         let highlightDuration: TimeInterval = 0.5
         let highlightStart = Date()
 
-        let entries = exportEntries
         let language = settings.language
         let finishedLimit = vm.finishedLimit
         let newestFirst = vm.newestFirst
 
         let delayNanoseconds = UInt64(0.12 * 1_000_000_000)
-        try? await Task.sleep(nanoseconds: delayNanoseconds)
-
+        do { try await Task.sleep(nanoseconds: delayNanoseconds) }
+        catch { return }
+        guard scenePhase == .active, !Task.isCancelled else { return }
+        let entries = exportEntries.filter { !$0.isDeleted }
+        vm.flushPendingSaves(modelContext: modelContext)
         do {
             let url = try ExportService.export(entries: entries,
                                                language: language,
@@ -1426,6 +1378,7 @@ struct ContentView: View {
                 exportingFormat = nil
             }
         } catch {
+            issues.report("error.export")
             await resetExportingFormat(after: highlightStart, minimumDuration: highlightDuration)
             withAnimation(.easeInOut(duration: 0.2)) {
                 exportingFormat = nil
@@ -1440,6 +1393,16 @@ struct ContentView: View {
         guard remaining > 0 else { return }
         let nanoseconds = UInt64(remaining * 1_000_000_000)
         try? await Task.sleep(nanoseconds: nanoseconds)
+    }
+
+    @MainActor
+    private func rescheduleReminders() async {
+        await notifier.scheduleDailyReminder(time: settings.dailyReminderTime,
+            reminderDate: vm.dailyReminderDate(allEntries: entries, reminderTime: settings.dailyReminderTime),
+            language: settings.language, dailyCount: settings.dailyItemCount)
+        await notifier.scheduleNextDayIfNeeded(time: settings.nextDayReminderTime,
+            reminderDate: vm.nextDayReminderDate(allEntries: entries, reminderTime: settings.nextDayReminderTime),
+            language: settings.language, dailyCount: settings.dailyItemCount)
     }
 
     private func secondsUntilNextDay() -> TimeInterval {
@@ -1489,8 +1452,15 @@ struct ContentView: View {
     }
 
     private func refreshEntryLists() {
-        let emptyCount = unfinished.filter { isEntryEmptyForLimit($0) }.count
-        if emptyCount < 3, dismissedEmptyLimitNotice {
+        // This identity changes when the collection changes, not with each letter.
+        firstCreatedEntryID = entries.min { lhs, rhs in
+            if lhs.createdAt == rhs.createdAt { return lhs.day < rhs.day }
+            return lhs.createdAt < rhs.createdAt
+        }?.id
+        // Read text only when the empty/nonempty state changes. Reading items
+        // in body would subscribe the whole screen to every typed character.
+        emptyUnfinishedEntryIDs = Set(unfinished.filter { isEntryEmptyForLimit($0) }.map(\.id))
+        if emptyUnfinishedEntryIDs.count < 3, dismissedEmptyLimitNotice {
             dismissedEmptyLimitNotice = false
         }
     }

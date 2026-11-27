@@ -58,7 +58,11 @@ enum HolidayProvider {
 
     static func holidayNames(on date: Date,
                              language: AppLanguage,
-                             calendar: Calendar = .current) -> [String] {
+                             calendar sourceCalendar: Calendar = .current) -> [String] {
+        // DayEntry dates represent civil days at UTC midnight, not instants
+        // to shift into the device time zone or its alternative calendar.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
         let year = calendar.component(.year, from: date)
         let key = HolidayCacheKey(year: year,
                                   language: language,
@@ -71,6 +75,7 @@ enum HolidayProvider {
         }
 
         let holidayMap = buildHolidayMap(for: year, language: language, calendar: calendar)
+        if holidayCache.count >= 128 { holidayCache.removeAll(keepingCapacity: true) }
         holidayCache[key] = holidayMap
         return holidayMap[dayKey] ?? []
     }

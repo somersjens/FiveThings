@@ -109,7 +109,7 @@ struct AccessScreenView: View {
                                     .disabled(isSigningInWithApple)
 
                                     Button {
-                                        settings.appleIdConnected = false
+                                        AppleSyncManager.shared.disconnect(settings: settings)
                                         hasSeenAccessScreen = true
                                         showsReturnToMainMenuOnly = false
                                     } label: {
@@ -125,6 +125,7 @@ struct AccessScreenView: View {
                                     }
                                 }
                             }
+                            .disabled(isSigningInWithApple)
                             .frame(maxWidth: maxContentWidth * accessScale)
                         }
                         Spacer(minLength: 0)
@@ -139,11 +140,13 @@ struct AccessScreenView: View {
                 }
             }
             .background(Color.brandBackground.ignoresSafeArea())
+            .background(AppleSignInPresentationAnchor(coordinator: appleSignInCoordinator))
             .task {
                 await refreshPurchaseStatus()
                 startTransactionUpdates()
             }
             .onDisappear {
+                appleSignInCoordinator.cancel()
                 transactionUpdatesTask?.cancel()
                 transactionUpdatesTask = nil
             }
@@ -162,11 +165,14 @@ struct AccessScreenView: View {
         let cardHorizontalPadding = cardHorizontalPaddingMultiplier * accessScale
         let cardWidth = min(max(availableWidth - (cardHorizontalPadding * 2), 0),
                             maxContentWidth * responsiveTypeScale * accessScale)
-        return Text(formattedCardText(text))
+        return ScrollView(.vertical, showsIndicators: true) {
+            Text(formattedCardText(text))
             .font(.system(size: cardFontSize * responsiveTypeScale))
             .foregroundStyle(.primary)
             .multilineTextAlignment(.leading)
             .padding(24 * accessScale)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
             .frame(width: cardWidth,
                    height: cardHeight * responsiveTypeScale * accessScale,
                    alignment: .topLeading)
@@ -265,15 +271,15 @@ struct AccessScreenView: View {
 
         do {
             let credential = try await appleSignInCoordinator.signIn()
-            settings.appleUserIdentifier = credential.user
-            settings.appleIdConnected = true
             await AppleSyncManager.shared.reconcileAfterSignIn(modelContext: modelContext,
                                                                settings: settings,
-                                                               context: .initialConnect)
+                                                               context: .initialConnect,
+                                                               userIdentifier: credential.user)
+            guard settings.appleIdConnected else { return }
             hasSeenAccessScreen = true
             showsReturnToMainMenuOnly = false
         } catch {
-            settings.appleIdConnected = false
+            AppleSyncManager.shared.disconnect(settings: settings)
         }
     }
 

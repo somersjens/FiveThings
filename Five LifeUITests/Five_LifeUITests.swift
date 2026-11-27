@@ -23,6 +23,50 @@ final class Five_LifeUITests: XCTestCase {
     }
 
     @MainActor
+    func testJournalStorageOpensAndSurvivesRotation() throws {
+        let app = journalApp()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(app.buttons["showSettings"].waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["showSettings"].exists)
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.buttons["showSettings"].exists)
+        let journalInput = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "journalEntry.")).firstMatch
+        XCTAssertTrue(journalInput.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testDeleteAllRequiresFiveSettingsTapsAndCanBeCancelled() throws {
+        let app = journalApp()
+        XCTAssertTrue(app.buttons["showSettings"].waitForExistence(timeout: 10))
+        app.buttons["showSettings"].tap()
+        let start = app.buttons["deleteAllStart"]
+        XCTAssertFalse(start.exists)
+        XCTAssertFalse(app.staticTexts["Restore my older iCloud copy"].exists)
+        let title = app.staticTexts["settingsTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        title.tap(withNumberOfTaps: 5, numberOfTouches: 1)
+        XCTAssertTrue(start.waitForExistence(timeout: 3))
+        XCTAssertTrue(start.isHittable)
+        start.tap()
+        let cancel = app.buttons["No"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 3))
+        cancel.tap()
+        XCTAssertTrue(start.waitForNonExistence(timeout: 3))
+    }
+
+    @MainActor
+    private func journalApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-hasSeenAccessScreen", "YES", "-hasDismissedInfoCard", "YES",
+                                "-appleIdConnected", "NO", "-languageRaw", "english",
+                                "-dailyReminderData", "", "-nextDayReminderData", ""]
+        app.launch()
+        return app
+    }
+
+    @MainActor
     func testExample() throws {
         // UI tests must launch the application that they test.
         let app = XCUIApplication()

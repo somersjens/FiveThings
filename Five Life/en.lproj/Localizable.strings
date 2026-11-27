@@ -249,3 +249,26 @@
 "moonphase.waxing.crescent" = "Waxing Crescent";
 "moonphase.waxing.gibbous" = "Waxing Gibbous";
 "settings.notifications.night.mode.notice" = "Doesn’t work if Night Mode is enabled at this time.";
+
+"error.title" = "Please check";
+"error.storage" = "Your latest changes could not be saved. Keep the app open and check available storage before trying again.";
+"error.export" = "The export could not be created. Your journal has been kept. Please try again.";
+"error.cloud.invalid" = "The iCloud copy could not be read safely. Your local journal and the existing copy have been kept.";
+"error.cloud.conflict" = "Two copies contain more different lines for the same day than can fit on one card. Both originals have been kept. Export your journal before resolving the difference.";
+"error.cloud.account" = "This journal or iCloud copy belongs to a different Apple sign-in. Reconnect the original account to keep the journals separate.";
+"error.cloud.legacy" = "An older iCloud copy has no account information. It has been kept. If it is yours, you can confirm restoration in Settings.";
+"error.cloud.quota" = "The journal is too large for the current iCloud snapshot storage. The previous copy has been kept. Export your journal to keep a complete copy.";
+"error.cloud.authorization" = "The Apple connection is no longer authorized. Your local journal has been kept. Reconnect in Settings.";
+"error.cloud.account.changed" = "The iCloud account changed. Cloud copies have been paused. Check the account and reconnect in Settings.";
+"error.cloud.unavailable" = "The Apple connection could not be checked. Your journal remains on this device; cloud copies are paused. Check your iCloud account and connection.";
+"error.cloud.waiting" = "iCloud has not finished loading its existing copy. Your journal remains on this device. Open the app again when iCloud is available.";
+"error.notifications" = "The reminder could not be scheduled. Please check notifications in iOS Settings.";
+"error.notifications.denied" = "Notifications are not allowed. Enable them in iOS Settings to receive reminders.";
+"privacy.summary" = "Your journal is stored on this device. The app has no advertising or analytics trackers. Connecting Apple enables optional encrypted iCloud snapshots; delivery depends on your iCloud account, connection and available capacity. iOS device backups can also include app data. Exports you save or share are separate copies under your control.";
+"privacy.cloud.description" = "Connecting Apple allows encrypted journal snapshots in the device’s iCloud account. Their keys sync separately through iCloud Keychain, which is required to restore them on another device. The current snapshot storage has a 1 MB limit. A connection does not guarantee that a copy has reached iCloud. Keep an export for a complete independent copy. Disconnecting pauses new copies; it keeps existing iCloud copies. Deleting journal data records deletions for the next available cloud update.";
+"privacy.deletion.pending" = "Deletion is saved on this device. Reconnect the original Apple account to send it to iCloud. Other devices may retain copies until they reconnect.";
+"privacy.legacy.restore" = "Restore my older iCloud copy";
+"privacy.legacy.confirm" = "Only continue if the older iCloud journal belongs to you. It will be merged with this device’s journal.";
+"error.storage.open" = "The journal could not be opened. Unlock your device and check available storage, then try again. Existing files have been kept.";
+"common.retry" = "Try again";
+"error.cloud.key" = "The encryption key is not available. Unlock your device and enable iCloud Keychain for the original account, then reconnect. The existing cloud copy has been kept.";

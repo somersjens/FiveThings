@@ -383,6 +383,8 @@ struct ReminderTime: Codable, Equatable {
     var hour: Int
     var minute: Int
 
+    var isValid: Bool { (0...23).contains(hour) && (0...59).contains(minute) }
+
     static func from(date: Date, calendar: Calendar = .current) -> ReminderTime {
         let comps = calendar.dateComponents([.hour, .minute], from: date)
         return ReminderTime(hour: comps.hour ?? 9, minute: comps.minute ?? 0)
@@ -411,40 +413,75 @@ struct ReminderTime: Codable, Equatable {
 
 @MainActor
 final class SettingsStore: ObservableObject {
-    @AppStorage("dailyItemCount") var dailyItemCount: Int = 5
+    @AppStorage("dailyItemCount") var dailyItemCount: Int = 5 {
+        willSet { if newValue != dailyItemCount { objectWillChange.send() } }
+    }
 
-    @AppStorage("languageRaw") private var languageRaw: String = AppLanguage.dutch.rawValue
+    @AppStorage("languageRaw") private var languageRaw: String = AppLanguage.dutch.rawValue {
+        willSet { if newValue != languageRaw { objectWillChange.send() } }
+    }
     var language: AppLanguage {
         get { AppLanguage(rawValue: languageRaw) ?? .dutch }
         set { languageRaw = newValue.rawValue; objectWillChange.send() }
     }
 
-    @AppStorage("moonEnabled") var moonEnabled: Bool = true
-    @AppStorage("holidaysEnabled") var holidaysEnabled: Bool = false
-    @AppStorage("statisticsEnabled") var statisticsEnabled: Bool = true
-    @AppStorage("scoreEnabled") var scoreEnabled: Bool = false
-    @AppStorage("appleIdConnected") var appleIdConnected: Bool = false
-    @AppStorage("appleIdEverConnected") var appleIdEverConnected: Bool = false
-    @AppStorage("appleUserIdentifier") var appleUserIdentifier: String = ""
-    @AppStorage("donationPaid") var donationPaid: Bool = false
-    @AppStorage("appleLastSnapshotAt") private var appleLastSnapshotAtInterval: Double = 0
-    @AppStorage("appleSnapshotDeletionPending") var appleSnapshotDeletionPending: Bool = false
+    @AppStorage("moonEnabled") var moonEnabled: Bool = true {
+        willSet { if newValue != moonEnabled { objectWillChange.send() } }
+    }
+    @AppStorage("holidaysEnabled") var holidaysEnabled: Bool = false {
+        willSet { if newValue != holidaysEnabled { objectWillChange.send() } }
+    }
+    @AppStorage("statisticsEnabled") var statisticsEnabled: Bool = true {
+        willSet { if newValue != statisticsEnabled { objectWillChange.send() } }
+    }
+    @AppStorage("scoreEnabled") var scoreEnabled: Bool = false {
+        willSet { if newValue != scoreEnabled { objectWillChange.send() } }
+    }
+    @AppStorage("appleIdConnected") var appleIdConnected: Bool = false {
+        willSet { if newValue != appleIdConnected { objectWillChange.send() } }
+    }
+    @AppStorage("appleIdEverConnected") var appleIdEverConnected: Bool = false {
+        willSet { if newValue != appleIdEverConnected { objectWillChange.send() } }
+    }
+    @AppStorage("appleUserIdentifier") var appleUserIdentifier: String = "" {
+        willSet { if newValue != appleUserIdentifier { objectWillChange.send() } }
+    }
+    @AppStorage("donationPaid") var donationPaid: Bool = false {
+        willSet { if newValue != donationPaid { objectWillChange.send() } }
+    }
+    @AppStorage("appleLastSnapshotAt") private var appleLastSnapshotAtInterval: Double = 0 {
+        willSet { if newValue != appleLastSnapshotAtInterval { objectWillChange.send() } }
+    }
+    @AppStorage("appleSnapshotDeletionPending") var appleSnapshotDeletionPending: Bool = false {
+        willSet { if newValue != appleSnapshotDeletionPending { objectWillChange.send() } }
+    }
+    @AppStorage("appleDeletionLedgerData") var appleDeletionLedgerData: Data = Data() {
+        willSet { if newValue != appleDeletionLedgerData { objectWillChange.send() } }
+    }
+    var deletionLedger: DeletionLedger {
+        get { (try? JSONDecoder().decode(DeletionLedger.self, from: appleDeletionLedgerData)) ?? DeletionLedger() }
+        set { if let data = try? JSONEncoder().encode(newValue) { appleDeletionLedgerData = data } }
+    }
     var appleLastSnapshotAt: Date {
         get { Date(timeIntervalSince1970: appleLastSnapshotAtInterval) }
         set { appleLastSnapshotAtInterval = newValue.timeIntervalSince1970; objectWillChange.send() }
     }
 
     // Optional reminders stored as JSON Data in AppStorage
-    @AppStorage("dailyReminderData") private var dailyReminderData: Data = Data()
-    @AppStorage("nextDayReminderData") private var nextDayReminderData: Data = Data()
+    @AppStorage("dailyReminderData") private var dailyReminderData: Data = Data() {
+        willSet { if newValue != dailyReminderData { objectWillChange.send() } }
+    }
+    @AppStorage("nextDayReminderData") private var nextDayReminderData: Data = Data() {
+        willSet { if newValue != nextDayReminderData { objectWillChange.send() } }
+    }
 
     var dailyReminderTime: ReminderTime? {
-        get { decode(ReminderTime.self, from: dailyReminderData) }
+        get { decode(ReminderTime.self, from: dailyReminderData).flatMap { $0.isValid ? $0 : nil } }
         set { dailyReminderData = encode(newValue); objectWillChange.send() }
     }
 
     var nextDayReminderTime: ReminderTime? {
-        get { decode(ReminderTime.self, from: nextDayReminderData) }
+        get { decode(ReminderTime.self, from: nextDayReminderData).flatMap { $0.isValid ? $0 : nil } }
         set { nextDayReminderData = encode(newValue); objectWillChange.send() }
     }
 

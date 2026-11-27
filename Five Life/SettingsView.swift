@@ -33,6 +33,8 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var notifier = NotificationManager.shared
+    @StateObject private var sync = AppleSyncManager.shared
+    @State private var showLegacyConfirmation = false
     @StateObject private var appleSignInCoordinator = AppleSignInCoordinator()
     @ScaledMetric(relativeTo: .body) private var settingsRowHeight: CGFloat = 44
     @ScaledMetric(relativeTo: .headline) private var addDayButtonFontSize: CGFloat = 16
@@ -301,6 +303,7 @@ struct SettingsView: View {
                             isDeleteAllConfirming = true
                         }
                     }
+                    .accessibilityIdentifier("deleteAllStart")
                 }
             }
         }
@@ -408,6 +411,13 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             deleteAllEntriesSection
             Divider().overlay(Color.gray.opacity(0.3))
+            if sync.legacyRestoreAvailable {
+                secretActionRow(
+                    title: L10n.string("privacy.legacy.restore", language: settings.language),
+                    yesAction: { showLegacyConfirmation = true }
+                )
+                Divider().overlay(Color.gray.opacity(0.3))
+            }
             secretActionRow(
                 title: L10n.string("settings.secret.snapshot", language: settings.language),
                 yesAction: {
@@ -774,6 +784,7 @@ struct SettingsView: View {
                             ToolbarItem(placement: .principal) {
                                 Text(L10n.string("settings.title", language: settings.language))
                                     .font(.system(size: headlineFontSize * responsiveTypeScale, weight: .semibold))
+                                    .accessibilityIdentifier("settingsTitle")
                                     .onTapGesture(count: 5) {
                                         withAnimation(.easeInOut(duration: 0.2)) {
                                             showSecretMenu = true
@@ -798,6 +809,8 @@ struct SettingsView: View {
             infoOverlay
                 .zIndex(100)
         }
+        .background(AppleSignInPresentationAnchor(coordinator: appleSignInCoordinator))
+        .onDisappear { appleSignInCoordinator.cancel(); addDayMessageTask?.cancel() }
         .controlSize(responsiveTypeScale >= 1.30 ? .large : .regular)
         .coordinateSpace(name: "settingsView")
         .onPreferenceChange(SettingsInfoFramePreferenceKey.self) { frames in
@@ -844,18 +857,25 @@ struct SettingsView: View {
         } message: {
             Text(importErrorMessage ?? "")
         }
+        .confirmationDialog(L10n.string("privacy.legacy.confirm", language: settings.language),
+                            isPresented: $showLegacyConfirmation, titleVisibility: .visible) {
+            Button(L10n.string("privacy.legacy.restore", language: settings.language)) {
+                sync.restoreLegacySnapshot(modelContext: modelContext, settings: settings)
+            }
+        }
+        .onChange(of: settings.appleIdConnected) { _, connected in appleIdConnected = connected }
         .onChange(of: dailyReminderEnabled) { _, enabled in
             if !enabled { settings.dailyReminderTime = nil }
             else { settings.dailyReminderTime = ReminderTime.from(date: dailyReminderPickerDate) }
             if enabled {
-                Task { await notifier.requestAuthorizationIfNeeded() }
+                Task { await authorizeReminders() }
             }
         }
         .onChange(of: nextDayReminderEnabled) { _, enabled in
             if !enabled { settings.nextDayReminderTime = nil }
             else { settings.nextDayReminderTime = ReminderTime.from(date: nextDayReminderPickerDate) }
             if enabled {
-                Task { await notifier.requestAuthorizationIfNeeded() }
+                Task { await authorizeReminders() }
             }
         }
         .onChange(of: showSecretMenu) { _, newValue in
@@ -897,7 +917,7 @@ struct SettingsView: View {
                 let horizontalPadding: CGFloat = 16
                 let verticalSpacing: CGFloat = 6
                 let maxWidth: CGFloat = 320
-                let availableWidth = min(maxWidth, proxy.size.width - (horizontalPadding * 2))
+                let availableWidth = max(0, min(maxWidth, proxy.size.width - (horizontalPadding * 2)))
                 let clampedX = min(
                     max(anchor.minX, horizontalPadding),
                     proxy.size.width - horizontalPadding - availableWidth
@@ -952,8 +972,8 @@ struct SettingsView: View {
             return
         }
 
-        let normalizedDay = DayIdentity.canonicalDate(for: DayIdentity.identifier(for: selectedDay))
-        let selectedDayIdentifier = DayIdentity.identifier(for: selectedDay)
+        let normalizedDay = selectedDay
+        let selectedDayIdentifier = DayIdentity.canonicalIdentifier(for: selectedDay)
 
         let descriptor = FetchDescriptor<DayEntry>()
         let existing = (try? modelContext.fetch(descriptor))?.first { entry in
@@ -964,8 +984,12 @@ struct SettingsView: View {
                 addDayHasExistingEntry = false
                 _ = existing.items.count
                 modelContext.delete(existing)
-                try? modelContext.save()
-                settings.appleSnapshotDeletionPending = true
+                guard AppIssueCenter.shared.save(modelContext) else {
+                    modelContext.rollback()
+                    return
+                }
+                AppleSyncManager.shared.recordDeletion(dayIdentifiers: [selectedDayIdentifier], settings: settings,
+                                                       modelContext: modelContext)
                 showAddDayMessage(L10n.string("settings.day.deleted", language: settings.language), isError: false)
             }
             addDayDigits = ""
@@ -979,8 +1003,9 @@ struct SettingsView: View {
         }
 
         let entry = DayEntry(dayIdentifier: selectedDayIdentifier, itemCount: settings.dailyItemCount)
+        entry.acknowledgeKnownDeletions(settings: settings)
         modelContext.insert(entry)
-        try? modelContext.save()
+        AppIssueCenter.shared.save(modelContext)
         showAddDayMessage(L10n.string("settings.day.added", language: settings.language), isError: false)
 
         addDayDigits = ""
@@ -1074,7 +1099,7 @@ struct SettingsView: View {
             addDayHasExistingEntry = false
             return
         }
-        let selectedDayIdentifier = DayIdentity.identifier(for: selectedDay)
+        let selectedDayIdentifier = DayIdentity.canonicalIdentifier(for: selectedDay)
         let descriptor = FetchDescriptor<DayEntry>()
         addDayHasExistingEntry = ((try? modelContext.fetch(descriptor))?.contains { entry in
             entry.normalizedDayIdentifier == selectedDayIdentifier
@@ -1499,7 +1524,7 @@ struct SettingsView: View {
         case .entriesPerDay:
             return L10n.string("settings.info.entries.per.day", language: settings.language)
         case .appleId:
-            return L10n.string("settings.info.apple.id", language: settings.language)
+            return L10n.string("privacy.cloud.description", language: settings.language)
         case .scoreDay:
             return L10n.string("settings.info.score.day", language: settings.language)
         case .statistics:
@@ -1581,14 +1606,37 @@ struct SettingsView: View {
     }
 
     private func deleteAllEntries() {
-        let descriptor = FetchDescriptor<DayEntry>()
-        let entriesToDelete = (try? modelContext.fetch(descriptor)) ?? []
-        entriesToDelete.forEach { _ = $0.items.count }
-        entriesToDelete.forEach { entry in
-            modelContext.delete(entry)
+        do {
+            let entries = try modelContext.fetch(FetchDescriptor<DayEntry>())
+            let days = entries.map(\.normalizedDayIdentifier)
+            for entry in entries { _ = entry.items.count; modelContext.delete(entry) }
+            do { try modelContext.save() }
+            catch { modelContext.rollback(); throw error }
+            AppleSyncManager.shared.recordDeletion(dayIdentifiers: days, all: true, settings: settings,
+                                                   modelContext: modelContext)
+            ExportService.removeAbandonedExports()
+        } catch { AppIssueCenter.shared.report("error.storage") }
+    }
+
+    private func authorizeReminders() async {
+        let allowed = await notifier.requestAuthorizationIfNeeded()
+        guard allowed else {
+            dailyReminderEnabled = false
+            nextDayReminderEnabled = false
+            settings.dailyReminderTime = nil
+            settings.nextDayReminderTime = nil
+            AppIssueCenter.shared.report("error.notifications.denied")
+            return
         }
-        try? modelContext.save()
-        settings.appleSnapshotDeletionPending = true
+        // Read the current choices after the permission sheet, including any disable.
+        let entries = (try? modelContext.fetch(FetchDescriptor<DayEntry>())) ?? []
+        let vm = ContentViewModel()
+        await notifier.scheduleDailyReminder(time: settings.dailyReminderTime,
+            reminderDate: vm.dailyReminderDate(allEntries: entries, reminderTime: settings.dailyReminderTime),
+            language: settings.language, dailyCount: settings.dailyItemCount)
+        await notifier.scheduleNextDayIfNeeded(time: settings.nextDayReminderTime,
+            reminderDate: vm.nextDayReminderDate(allEntries: entries, reminderTime: settings.nextDayReminderTime),
+            language: settings.language, dailyCount: settings.dailyItemCount)
     }
 
     private func intFromDigits(start: Int, length: Int) -> Int? {
@@ -1619,7 +1667,7 @@ struct SettingsView: View {
 
     private func handleAppleIdToggleChange(_ enabled: Bool) {
         if !enabled {
-            settings.appleIdConnected = false
+            AppleSyncManager.shared.disconnect(settings: settings)
             appleIdConnected = false
             return
         }
@@ -1637,15 +1685,13 @@ struct SettingsView: View {
 
         do {
             let credential = try await appleSignInCoordinator.signIn()
-            settings.appleUserIdentifier = credential.user
-            settings.appleIdConnected = true
-            settings.appleIdEverConnected = true
-            appleIdConnected = true
             await AppleSyncManager.shared.reconcileAfterSignIn(modelContext: modelContext,
                                                                settings: settings,
-                                                               context: .deferredConnect)
+                                                               context: .deferredConnect,
+                                                               userIdentifier: credential.user)
+            appleIdConnected = settings.appleIdConnected
         } catch {
-            settings.appleIdConnected = false
+            AppleSyncManager.shared.disconnect(settings: settings)
             appleIdConnected = false
         }
     }
@@ -1665,13 +1711,19 @@ struct SettingsView: View {
             }
         }
 
-        guard let data = try? Data(contentsOf: url),
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            importErrorMessage = L10n.string("settings.import.error.format", language: settings.language)
+            return
+        }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: JournalCSV.maximumBytes + 1),
+              data.count <= JournalCSV.maximumBytes,
               let contents = String(data: data, encoding: .utf8) else {
             importErrorMessage = L10n.string("settings.import.error.format", language: settings.language)
             return
         }
 
-        switch parseImportContents(contents) {
+        switch JournalCSV.parse(contents) {
         case .success(let result):
             mergeImportedEntries(result.entries)
         case .failure(let error):
@@ -1683,194 +1735,36 @@ struct SettingsView: View {
         }
     }
 
-    private struct ImportResult {
-        let entries: [DayEntry]
-    }
-
-    private enum ImportIssue: Hashable {
-        case fileFormat
-        case date
-        case number
-        case entry
-        case score
-    }
-
-    private enum ImportError: Error {
-        case issues(Set<ImportIssue>)
-    }
-
-    private func parseImportContents(_ contents: String) -> Result<ImportResult, ImportError> {
-        let rawLines = contents
-            .split(whereSeparator: \.isNewline)
-            .map { String($0) }
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-        guard !rawLines.isEmpty else {
-            return .failure(.issues([.fileFormat]))
-        }
-
-        var lines = rawLines
-        if let first = lines.first {
-            let fields = parseCSVLine(first)
-            if fields.first?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "date" {
-                lines.removeFirst()
-            }
-        }
-
-        guard !lines.isEmpty else {
-            return .failure(.issues([.fileFormat]))
-        }
-
-        let dateFormatter = DateFormatter()
-        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dateFormatter.dateFormat = "dd-MM-yyyy"
-        dateFormatter.timeZone = TimeZone(secondsFromGMT: 0)
-
-        var issues: Set<ImportIssue> = []
-        var entriesByDate: [Date: [Int: String]] = [:]
-        var maxNumberByDate: [Date: Int] = [:]
-        var scoresByDate: [Date: Int] = [:]
-
-        for line in lines {
-            let fields = parseCSVLine(line)
-            guard fields.count == 3 || fields.count == 4 else {
-                issues.insert(.fileFormat)
-                continue
-            }
-
-            let dateText = fields[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let date = dateFormatter.date(from: dateText) else {
-                issues.insert(.date)
-                continue
-            }
-            let normalizedDate = DayIdentity.canonicalDate(for: DayIdentity.canonicalIdentifier(for: date))
-
-            let numberText = fields[1].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let number = Int(numberText), (1...10).contains(number) else {
-                issues.insert(.number)
-                continue
-            }
-
-            let entryText = fields[2].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !entryText.isEmpty else {
-                issues.insert(.entry)
-                continue
-            }
-
-            if fields.count == 4 {
-                let scoreText = fields[3].trimmingCharacters(in: .whitespacesAndNewlines)
-                if !scoreText.isEmpty {
-                    guard let parsed = Int(scoreText) else {
-                        issues.insert(.score)
-                        continue
-                    }
-                    if let existingScore = scoresByDate[normalizedDate], existingScore != parsed {
-                        issues.insert(.score)
-                        continue
-                    }
-                    scoresByDate[normalizedDate] = parsed
-                }
-            }
-
-            var existing = entriesByDate[normalizedDate, default: [:]]
-            existing[number] = entryText
-            entriesByDate[normalizedDate] = existing
-            maxNumberByDate[normalizedDate] = max(maxNumberByDate[normalizedDate] ?? 0, number)
-
-        }
-
-        guard issues.isEmpty else {
-            return .failure(.issues(issues))
-        }
-
-        let entries = entriesByDate.map { date, itemsByNumber in
-            let maxNumber = maxNumberByDate[date] ?? 1
-            let entry = DayEntry(dayIdentifier: DayIdentity.canonicalIdentifier(for: date), itemCount: maxNumber)
-            for (number, text) in itemsByNumber {
-                let index = number - 1
-                if index >= 0, index < entry.items.count {
-                    entry.items[index] = text
-                }
-            }
-            entry.isLocked = true
-            entry.wasCompleted = true
-            entry.score = scoresByDate[date]
-            return entry
-        }
-
-        return .success(ImportResult(entries: entries))
-    }
+    private typealias ImportIssue = JournalCSV.Issue
 
     private func mergeImportedEntries(_ entries: [DayEntry]) {
-        for entry in entries {
-            entry.normalizeDayIdentity()
-            let descriptor = FetchDescriptor<DayEntry>()
-            if let existing = (try? modelContext.fetch(descriptor))?.first(where: {
-                $0.normalizedDayIdentifier == entry.normalizedDayIdentifier
-            }) {
-                existing.itemCount = entry.itemCount
-                existing.items = entry.items
-                existing.isLocked = true
-                existing.wasCompleted = true
-                if let score = entry.score {
-                    existing.score = score
-                }
-                existing.updatedAt = Date()
-            } else {
-                modelContext.insert(entry)
+        do {
+            let existing = try modelContext.fetch(FetchDescriptor<DayEntry>())
+            let plans = try entries.map { incoming -> (DayEntry?, DayEntrySnapshot) in
+                let local = existing.first { $0.normalizedDayIdentifier == incoming.normalizedDayIdentifier }
+                let value = try local.map { try SnapshotPolicy.merge(DayEntrySnapshot(from: $0), DayEntrySnapshot(from: incoming)) }
+                    ?? DayEntrySnapshot(from: incoming)
+                return (local, value)
             }
-        }
-        try? modelContext.save()
-    }
-
-    private func parseCSVLine(_ line: String) -> [String] {
-        var fields: [String] = []
-        var current = ""
-        var inQuotes = false
-        var iterator = line.makeIterator()
-        var previousWasQuote = false
-
-        while let char = iterator.next() {
-            if inQuotes {
-                if char == "\"" {
-                    if let next = iterator.next() {
-                        if next == "\"" {
-                            current.append("\"")
-                            previousWasQuote = false
-                        } else if next == "," {
-                            inQuotes = false
-                            fields.append(current)
-                            current = ""
-                            previousWasQuote = false
-                        } else {
-                            inQuotes = false
-                            current.append(next)
-                            previousWasQuote = false
-                        }
-                    } else {
-                        inQuotes = false
-                        previousWasQuote = true
-                    }
-                } else {
-                    current.append(char)
-                    previousWasQuote = false
-                }
-            } else {
-                if char == "\"" {
-                    inQuotes = true
-                } else if char == "," {
-                    fields.append(current)
-                    current = ""
-                } else {
-                    current.append(char)
-                }
+            guard AppIssueCenter.shared.save(modelContext) else { return }
+            for (local, value) in plans {
+                let entry = local ?? DayEntry(dayIdentifier: value.normalizedDayIdentifier, itemCount: value.itemCount)
+                if local == nil { modelContext.insert(entry) }
+                entry.itemCount = value.itemCount
+                entry.items = value.items
+                entry.isLocked = value.isLocked
+                entry.wasCompleted = value.wasCompleted
+                entry.score = value.score
+                entry.acknowledgeKnownDeletions(settings: settings)
+                entry.updatedAt = Date()
             }
+            do { try modelContext.save() }
+            catch { modelContext.rollback(); throw error }
+            AppleSyncManager.shared.captureSnapshotNow(modelContext: modelContext, settings: settings,
+                                                       isConnected: settings.appleIdConnected)
+        } catch {
+            AppIssueCenter.shared.report(error is SnapshotIssue ? "error.cloud.conflict" : "error.storage")
         }
-
-        if previousWasQuote || !current.isEmpty || line.hasSuffix(",") {
-            fields.append(current)
-        }
-        return fields
     }
 
     private func importErrorMessage(for issues: Set<ImportIssue>) -> String {

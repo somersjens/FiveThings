@@ -54,7 +54,8 @@ enum MoonPhase {
     static func phase(on date: Date, timeZone: TimeZone) -> MoonPhaseKind {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        let dayStart = calendar.startOfDay(for: date)
+        let civilNoon = DayIdentity.localNoon(for: DayIdentity.canonicalIdentifier(for: date), timeZone: timeZone) ?? date
+        let dayStart = calendar.startOfDay(for: civilNoon)
         let midday = calendar.date(byAdding: .hour, value: 12, to: dayStart) ?? date
 
         let dayKey = cacheDayKey(for: dayStart, timeZone: timeZone)
@@ -82,6 +83,7 @@ enum MoonPhase {
         default:
             phase = .waningCrescent
         }
+        if phaseCache.count >= 4096 { phaseCache.removeAll(keepingCapacity: true) }
         phaseCache[dayKey] = phase
         return phase
     }
@@ -89,7 +91,8 @@ enum MoonPhase {
     static func description(on date: Date, language: AppLanguage, locale: Locale, timeZone: TimeZone) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        let dayStart = calendar.startOfDay(for: date)
+        let civilNoon = DayIdentity.localNoon(for: DayIdentity.canonicalIdentifier(for: date), timeZone: timeZone) ?? date
+        let dayStart = calendar.startOfDay(for: civilNoon)
         guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart),
               let midday = calendar.date(byAdding: .hour, value: 12, to: dayStart) else {
             return ""

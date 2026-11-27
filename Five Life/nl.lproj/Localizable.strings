@@ -249,3 +249,26 @@
 "moonphase.waxing.crescent" = "Wassende sikkel";
 "moonphase.waxing.gibbous" = "Wassende gibbeus";
 "settings.notifications.night.mode.notice" = "Werkt niet als je nachtmodus op dit tijdstip aanstaat.";
+
+"error.title" = "Controleer dit even";
+"error.storage" = "Je laatste wijzigingen konden niet worden opgeslagen. Houd de app open en controleer de vrije opslagruimte voordat je het opnieuw probeert.";
+"error.export" = "De export kon niet worden gemaakt. Je notities zijn behouden. Probeer het opnieuw.";
+"error.cloud.invalid" = "De iCloud-kopie kon niet veilig worden gelezen. Je lokale notities en de bestaande kopie zijn behouden.";
+"error.cloud.conflict" = "Twee kopieën bevatten samen meer verschillende regels voor dezelfde dag dan op één kaart passen. Beide originelen zijn behouden. Exporteer je notities voordat je het verschil oplost.";
+"error.cloud.account" = "Deze notities of iCloud-kopie horen bij een andere Apple-aanmelding. Verbind het oorspronkelijke account om de dagboeken gescheiden te houden.";
+"error.cloud.legacy" = "Een oudere iCloud-kopie bevat geen accountinformatie. De kopie is behouden. Als deze van jou is, kun je herstel bevestigen in Instellingen.";
+"error.cloud.quota" = "Het dagboek is te groot voor de huidige iCloud-snapshotopslag. De vorige kopie is behouden. Exporteer je notities voor een volledige kopie.";
+"error.cloud.authorization" = "De Apple-koppeling is niet meer toegestaan. Je lokale notities zijn behouden. Verbind opnieuw via Instellingen.";
+"error.cloud.account.changed" = "Het iCloud-account is gewijzigd. Cloudkopieën zijn gepauzeerd. Controleer het account en verbind opnieuw via Instellingen.";
+"error.cloud.unavailable" = "De Apple-koppeling kon niet worden gecontroleerd. Je notities blijven op dit toestel; cloudkopieën zijn gepauzeerd. Controleer je iCloud-account en verbinding.";
+"error.cloud.waiting" = "iCloud heeft de bestaande kopie nog niet geladen. Je notities blijven op dit toestel. Open de app opnieuw wanneer iCloud beschikbaar is.";
+"error.notifications" = "De herinnering kon niet worden ingepland. Controleer meldingen in de iOS-instellingen.";
+"error.notifications.denied" = "Meldingen zijn niet toegestaan. Schakel ze in via de iOS-instellingen om herinneringen te ontvangen.";
+"privacy.summary" = "Je notities worden op dit toestel opgeslagen. De app bevat geen advertentie- of analysetrackers. Apple koppelen schakelt optionele versleutelde iCloud-snapshots in; verzending hangt af van je iCloud-account, verbinding en beschikbare capaciteit. iOS-reservekopieën kunnen ook appgegevens bevatten. Exports die je bewaart of deelt zijn aparte kopieën die je zelf beheert.";
+"privacy.cloud.description" = "Apple koppelen maakt versleutelde snapshots van je notities mogelijk in het iCloud-account van dit toestel. De sleutels synchroniseren apart via iCloud-sleutelhanger; die is nodig voor herstel op een ander toestel. De huidige snapshotopslag heeft een limiet van 1 MB. Een koppeling garandeert niet dat een kopie iCloud heeft bereikt. Bewaar een export voor een volledige, onafhankelijke kopie. Ontkoppelen pauzeert nieuwe kopieën en bewaart bestaande iCloud-kopieën. Wissen legt verwijderingen vast voor de eerstvolgende beschikbare cloudupdate.";
+"privacy.deletion.pending" = "De verwijdering is op dit toestel opgeslagen. Verbind het oorspronkelijke Apple-account om deze naar iCloud te sturen. Andere toestellen kunnen kopieën bewaren totdat ze opnieuw verbinden.";
+"privacy.legacy.restore" = "Mijn oudere iCloud-kopie herstellen";
+"privacy.legacy.confirm" = "Ga alleen verder als het oudere iCloud-dagboek van jou is. Het wordt samengevoegd met de notities op dit toestel.";
+"error.storage.open" = "Het dagboek kon niet worden geopend. Ontgrendel je toestel en controleer de vrije opslagruimte. Probeer het daarna opnieuw. De bestaande bestanden zijn behouden.";
+"common.retry" = "Opnieuw proberen";
+"error.cloud.key" = "De versleutelsleutel is niet beschikbaar. Ontgrendel je toestel en schakel iCloud-sleutelhanger in voor het oorspronkelijke account. Verbind daarna opnieuw. De bestaande cloudkopie is behouden.";
